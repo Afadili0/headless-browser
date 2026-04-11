@@ -16,6 +16,7 @@
   "license": "PRIVATE",
   "dependencies": {
     "@fastify/cors": "^11.2.0",
+    "dotenv": "^17.4.1",
     "fastify": "^5.8.4",
     "pino": "^10.3.1",
     "pino-pretty": "^13.1.3",

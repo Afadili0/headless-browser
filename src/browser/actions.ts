@@ -1,6 +1,5 @@
 import type { BrowserContext, Locator, Page } from "playwright";
 import { SELECTORS } from "../config/selectors";
-import { config } from "../config/env";
 import { childLogger } from "../utils/logger";
 import { aggregateOccupancies, type SearchJob } from "../types/job";
 
@@ -332,10 +331,14 @@ async function getCurrentAdultsCount(page: Page): Promise<number> {
     const el = document.querySelector(
       "input#group_adults",
     ) as HTMLInputElement | null;
-    if (el?.type === "range") return parseInt(el.value || "0", 10);
-    return null;
+    if (el?.type !== "range") return null;
+    const parsed = parseInt(el.value, 10);
+    return Number.isNaN(parsed) ? null : parsed;
   });
-  return n ?? 2;
+  if (n === null) {
+    throw new Error("Could not read adult count from input#group_adults");
+  }
+  return n;
 }
 
 async function getCurrentChildrenCount(page: Page): Promise<number> {
@@ -343,10 +346,14 @@ async function getCurrentChildrenCount(page: Page): Promise<number> {
     const el = document.querySelector(
       "input#group_children",
     ) as HTMLInputElement | null;
-    if (el?.type === "range") return parseInt(el.value || "0", 10);
-    return null;
+    if (el?.type !== "range") return null;
+    const parsed = parseInt(el.value, 10);
+    return Number.isNaN(parsed) ? null : parsed;
   });
-  return n ?? 0;
+  if (n === null) {
+    throw new Error("Could not read children count from input#group_children");
+  }
+  return n;
 }
 
 /**
@@ -588,7 +595,8 @@ async function selectChildAgesIfNeeded(
   };
 
   for (let i = 0; i < Math.min(n, childAges.length); i++) {
-    const age = childAges[i] ?? config.childAgeYears;
+    const age = childAges[i];
+    if (age === undefined) continue;
     const s = selects.nth(i);
     try {
       await s.scrollIntoViewIfNeeded();
@@ -602,7 +610,8 @@ async function selectChildAgesIfNeeded(
   if (n >= childAges.length) return;
 
   for (let i = n; i < childAges.length; i++) {
-    const age = childAges[i] ?? config.childAgeYears;
+    const age = childAges[i];
+    if (age === undefined) continue;
     try {
       const combo = scope.getByRole("combobox").nth(i);
       await combo.waitFor({ state: "visible", timeout: 4000 });
@@ -696,19 +705,31 @@ async function setOccupancy(
 
   await selectChildAgesIfNeeded(page, root, childAges);
 
-  let currentRooms = 1;
+  let currentRooms: number;
   try {
     const v = await root.locator("input#no_rooms").first().inputValue({
       timeout: 2500,
     });
-    currentRooms = parseInt(v, 10) || 1;
-  } catch {
+    const n = parseInt(v, 10);
+    if (Number.isNaN(n)) {
+      throw new Error(`invalid no_rooms value: ${v}`);
+    }
+    currentRooms = n;
+  } catch (e1) {
     try {
       const t = await root.locator("span#no_rooms").first().textContent();
-      currentRooms =
-        parseInt(String(t ?? "1").replace(/\D/g, "") || "1", 10) || 1;
-    } catch {
-      currentRooms = 1;
+      const digits = String(t ?? "").replace(/\D/g, "");
+      const n = parseInt(digits, 10);
+      if (Number.isNaN(n)) {
+        throw new Error(`could not parse room count from: ${t}`);
+      }
+      currentRooms = n;
+    } catch (e2) {
+      const err = e2 instanceof Error ? e2 : new Error(String(e2));
+      throw new Error(
+        `Could not read room count from occupancy UI: ${err.message}`,
+        { cause: e1 },
+      );
     }
   }
 

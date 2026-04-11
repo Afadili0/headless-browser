@@ -53,23 +53,28 @@ Response:
 
 Returns `{ "status": "ok", "uptime": 42.5 }`.
 
+## Configuration
+
+Create a **`.env`** from `.env.example`. The process reads **`process.env`** (no hardcoded defaults for these keys). [`dotenv`](https://github.com/motdotla/dotenv) is loaded once in [`src/api/server.ts`](./src/api/server.ts) (`import "dotenv/config"`); each module that needs settings validates the variables it uses. Omitting a variable or using an invalid boolean stops startup with an explicit error. Do not commit `.env`.
+
 ## Environment Variables
 
-| Variable | Default | Description |
-|---|---|---|
-| `PORT` | `3000` | HTTP listen port |
-| `HEADLESS` | `true` | Run Chromium headless |
-| `DEBUG` | `false` | Enable debug logging + slow-mo |
-| `SLOW_MO` | `0` | Playwright slow-motion ms (debug mode) |
-| `JOB_TIMEOUT_MS` | `60000` | Max time per search attempt |
-| `MAX_RETRIES` | `2` | Additional retry attempts on failure |
-| `STABILIZATION_MS` | `3000` | Extra wait after results load |
-| `CHILD_AGE_YEARS` | `12` | Fallback age if a slot is missing (API should send `childAges`) |
-| `SCREENSHOT_DIR` | `screenshots` | Where PNGs are saved |
-| `TARGET_URL` | `https://www.booking.com` | Travel site base URL |
-| `PROXY_SERVER` | — | HTTP proxy address |
-| `PROXY_USERNAME` | — | Proxy auth user |
-| `PROXY_PASSWORD` | — | Proxy auth password |
+| Variable | Description |
+|---|---|
+| `PORT` | HTTP listen port |
+| `HOST` | Bind address (e.g. `0.0.0.0`) |
+| `NODE_ENV` | `development` or `production` (affects log formatting) |
+| `HEADLESS` | `true` / `false` / `1` / `0` — run Chromium headless |
+| `DEBUG` | `true` / `false` — debug logs; when true, `SLOW_MO` applies |
+| `SLOW_MO` | Playwright slow-motion ms (used when `DEBUG` is true) |
+| `JOB_TIMEOUT_MS` | Max time per search attempt (Playwright + Fastify request budget) |
+| `MAX_RETRIES` | Extra retry attempts after the first failure |
+| `STABILIZATION_MS` | Wait after results before capture |
+| `SCREENSHOT_DIR` | Directory for PNG files |
+| `TARGET_URL` | Travel site base URL |
+| `PROXY_SERVER` | Optional — set to enable proxy |
+| `PROXY_USERNAME` | Optional proxy auth |
+| `PROXY_PASSWORD` | Optional proxy auth |
 
 ## Docker
 
@@ -91,7 +96,6 @@ src/
 │   ├── scraper.ts        # Orchestrates a full search job
 │   └── user-agents.ts    # UA rotation pool
 ├── config/
-│   ├── env.ts            # Typed env-var loader
 │   └── selectors.ts      # CSS selectors (swap for different sites)
 ├── types/
 │   └── job.ts            # Zod schemas + TS types

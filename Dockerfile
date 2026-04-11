@@ -29,7 +29,16 @@ COPY --from=build /app/dist /app/dist
 COPY package.json /app/
 
 ENV NODE_ENV=production
+ENV PORT=3000
+ENV HOST=0.0.0.0
 ENV HEADLESS=true
+ENV DEBUG=false
+ENV SLOW_MO=0
+ENV JOB_TIMEOUT_MS=60000
+ENV MAX_RETRIES=2
+ENV STABILIZATION_MS=3000
+ENV SCREENSHOT_DIR=screenshots
+ENV TARGET_URL=https://www.booking.com
 
 EXPOSE 3000
 

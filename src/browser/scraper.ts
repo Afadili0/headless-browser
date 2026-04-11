@@ -1,7 +1,6 @@
 import path from "node:path";
 import fs from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import type { Page } from "playwright";
 import { createContext } from "./chromium";
 import {
   dismissBlockingOverlays,
@@ -12,10 +11,31 @@ import {
   clickSeeAvailabilityForHotel,
   preparePageForHtmlCapture,
 } from "./actions";
-import { config } from "../config/env";
 import { childLogger } from "../utils/logger";
 import { withRetry } from "../utils/retry";
 import type { SearchJob, SearchResult, JobMeta } from "../types/job";
+
+function mustStr(name: string): string {
+  const raw = process.env[name];
+  if (raw === undefined || String(raw).trim() === "") {
+    throw new Error(`Missing or empty environment variable: ${name}`);
+  }
+  return String(raw).trim();
+}
+
+function mustInt(name: string): number {
+  const n = Number.parseInt(mustStr(name), 10);
+  if (Number.isNaN(n)) {
+    throw new Error(`Invalid integer for ${name}`);
+  }
+  return n;
+}
+
+const maxRetries = mustInt("MAX_RETRIES");
+const jobTimeoutMs = mustInt("JOB_TIMEOUT_MS");
+const stabilizationMs = mustInt("STABILIZATION_MS");
+const targetUrl = mustStr("TARGET_URL");
+const screenshotDir = mustStr("SCREENSHOT_DIR");
 
 export async function executeSearchJob(job: SearchJob): Promise<SearchResult> {
   const jobId = randomUUID();
@@ -25,7 +45,7 @@ export async function executeSearchJob(job: SearchJob): Promise<SearchResult> {
 
   return withRetry(
     (attempt) => runSingleAttempt(job, { jobId, attempt, startedAt: Date.now() }),
-    { maxRetries: config.maxRetries, label: `search:${job.hotelName}` },
+    { maxRetries, label: `search:${job.hotelName}` },
   );
 }
 
@@ -43,10 +63,10 @@ async function runSingleAttempt(
   let page = await context.newPage();
 
   try {
-    page.setDefaultTimeout(config.jobTimeoutMs);
+    page.setDefaultTimeout(jobTimeoutMs);
 
-    log.info({ url: config.targetUrl }, "navigating to target site");
-    await page.goto(config.targetUrl, {
+    log.info({ url: targetUrl }, "navigating to target site");
+    await page.goto(targetUrl, {
       waitUntil: "domcontentloaded",
       timeout: 30_000,
     });
@@ -54,7 +74,7 @@ async function runSingleAttempt(
     await dismissBlockingOverlays(page);
     await fillSearchForm(page, job);
     await clickSearch(page);
-    await waitForResults(page, config.jobTimeoutMs);
+    await waitForResults(page, jobTimeoutMs);
     await scrollToLoadAll(page);
 
     log.info({ hotelName: job.hotelName }, "opening hotel detail from results");
@@ -62,19 +82,16 @@ async function runSingleAttempt(
 
     await scrollToLoadAll(page);
 
-    log.info(
-      { stabilizationMs: config.stabilizationMs },
-      "waiting for stabilization",
-    );
-    await page.waitForTimeout(config.stabilizationMs);
+    log.info({ stabilizationMs }, "waiting for stabilization");
+    await page.waitForTimeout(stabilizationMs);
 
     await preparePageForHtmlCapture(page);
 
     const html = await page.content();
 
-    await fs.mkdir(config.screenshotDir, { recursive: true });
+    await fs.mkdir(screenshotDir, { recursive: true });
     const screenshotFile = `${meta.jobId}-${meta.attempt}.png`;
-    const screenshotPath = path.join(config.screenshotDir, screenshotFile);
+    const screenshotPath = path.join(screenshotDir, screenshotFile);
 
     await page.screenshot({ path: screenshotPath, fullPage: true });
     log.info({ screenshotPath }, "screenshot saved");
