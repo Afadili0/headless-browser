@@ -61,21 +61,27 @@ function mustBool(name: string): boolean {
 const maxRetries = mustInt("MAX_RETRIES");
 const jobTimeoutMs = mustInt("JOB_TIMEOUT_MS");
 const stabilizationMs = mustInt("STABILIZATION_MS");
-const targetUrl = mustStr("TARGET_URL");
-const screenshotDir = mustStr("SCREENSHOT_DIR");
-/** When set, HTML files are written here (relative to process cwd, e.g. `html-captures`). Otherwise same as `SCREENSHOT_DIR`. */
-const htmlCaptureDir =
-  process.env.HTML_CAPTURE_DIR?.trim() || screenshotDir;
 const scraperProvider = (process.env.SCRAPER_PROVIDER ?? "booking")
   .trim()
   .toLowerCase();
 
-/** Expedia base: `TARGET_URL` when `expedia` only; `EXPEDIA_TARGET_URL` when `both` (validated at scrape time). */
+/** Booking base when `booking` or `both`. Unused when `expedia` only (may be left unset). */
+const targetUrl =
+  scraperProvider === "expedia"
+    ? (process.env.TARGET_URL ?? "").trim()
+    : mustStr("TARGET_URL");
+const screenshotDir = mustStr("SCREENSHOT_DIR");
+/** When set, HTML files are written here (relative to process cwd, e.g. `html-captures`). Otherwise same as `SCREENSHOT_DIR`. */
+const htmlCaptureDir =
+  process.env.HTML_CAPTURE_DIR?.trim() || screenshotDir;
+
+if (scraperProvider === "expedia" || scraperProvider === "both") {
+  mustStr("EXPEDIA_TARGET_URL");
+}
+
+/** Expedia site base — always **`EXPEDIA_TARGET_URL`** for `expedia` and `both`. */
 function getExpediaTargetUrl(): string {
-  if (scraperProvider === "both") {
-    return mustStr("EXPEDIA_TARGET_URL");
-  }
-  return targetUrl;
+  return mustStr("EXPEDIA_TARGET_URL");
 }
 
 const bookingLoginEnabled = mustBool("BOOKING_LOGIN_ENABLED");

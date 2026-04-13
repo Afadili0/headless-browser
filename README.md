@@ -89,8 +89,8 @@ Create a **`.env`** from `.env.example`. The process reads **`process.env`** (no
 | `STABILIZATION_MS` | Wait after results before capture |
 | `SCREENSHOT_DIR` | Directory for PNG captures (relative to cwd, usually project root) |
 | `HTML_CAPTURE_DIR` | Optional — directory for `*.html` files. If unset, HTML is stored next to PNGs under `SCREENSHOT_DIR`. Use e.g. `html-captures` to keep HTML in a dedicated project folder. |
-| `TARGET_URL` | Booking base when `SCRAPER_PROVIDER` is `booking` or `both`; Expedia base when `SCRAPER_PROVIDER` is `expedia` only |
-| `EXPEDIA_TARGET_URL` | Expedia base URL — **required** when `SCRAPER_PROVIDER=both`; ignored otherwise |
+| `TARGET_URL` | Booking base — **required** when `SCRAPER_PROVIDER` is `booking` or `both`; optional when `expedia` (unused) |
+| `EXPEDIA_TARGET_URL` | Expedia base URL — **required** when `SCRAPER_PROVIDER` is `expedia` or `both` |
 | `SCRAPER_PROVIDER` | `booking`, `expedia`, or `both` (runs Booking + Expedia in parallel, two browser contexts) |
 | `BOOKING_LOGIN_ENABLED` | Enable Booking sign-in before search (`true`/`false`) |
 | `BOOKING_LOGIN_EMAIL` | Booking account email used for OTP login |
@@ -124,7 +124,7 @@ The login step is skipped when `BOOKING_LOGIN_ENABLED=false`.
 
 ### Expedia (search, hotel detail, optional login)
 
-Set `SCRAPER_PROVIDER=expedia` and `TARGET_URL=https://euro.expedia.net/` (or your Expedia host).
+Set `SCRAPER_PROVIDER=expedia` and `EXPEDIA_TARGET_URL=https://euro.expedia.net/` (or your Expedia host). `TARGET_URL` is not required for Expedia-only mode.
 
 Flow: optional **Sign in** (email + OTP from Gmail, same OAuth as Booking) → direct hotel search URL (occupancy + `rm1` manifests) → open matching hotel (new tab) → sync occupancy on detail URL → scroll → static HTML + full-page screenshot.
 
