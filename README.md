@@ -72,9 +72,29 @@ Create a **`.env`** from `.env.example`. The process reads **`process.env`** (no
 | `STABILIZATION_MS` | Wait after results before capture |
 | `SCREENSHOT_DIR` | Directory for PNG files |
 | `TARGET_URL` | Travel site base URL |
+| `BOOKING_LOGIN_ENABLED` | Enable Booking sign-in before search (`true`/`false`) |
+| `BOOKING_LOGIN_EMAIL` | Booking account email used for OTP login |
+| `BOOKING_OTP_TIMEOUT_MS` | Max wait for OTP email |
+| `BOOKING_OTP_POLL_MS` | Poll interval for OTP inbox checks |
+| `BOOKING_OTP_SENDER` | Gmail search sender filter (default `booking.com`) |
+| `GMAIL_CLIENT_ID` | Google OAuth client id (required when login enabled) |
+| `GMAIL_CLIENT_SECRET` | Google OAuth client secret |
+| `GMAIL_REFRESH_TOKEN` | Refresh token for Gmail API access |
+| `GMAIL_USER` | Gmail API user (`me` for the authenticated account) |
 | `PROXY_SERVER` | Optional — set to enable proxy |
 | `PROXY_USERNAME` | Optional proxy auth |
 | `PROXY_PASSWORD` | Optional proxy auth |
+
+### Booking OTP login
+
+When `BOOKING_LOGIN_ENABLED=true`, the worker runs:
+1. Open Booking and click **Sign in**
+2. Submit `BOOKING_LOGIN_EMAIL`
+3. Poll Gmail API for the latest Booking OTP mail
+4. Fill OTP fields and continue
+5. Return to `TARGET_URL` and execute the search flow
+
+The login step is skipped when `BOOKING_LOGIN_ENABLED=false`.
 
 ## Docker
 

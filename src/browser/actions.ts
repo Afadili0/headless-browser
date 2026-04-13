@@ -5,6 +5,341 @@ import { aggregateOccupancies, type SearchJob } from "../types/job";
 
 const log = childLogger({ component: "actions" });
 
+export interface BookingEmailOtpConfig {
+  email: string;
+  gmailClientId: string;
+  gmailClientSecret: string;
+  gmailRefreshToken: string;
+  gmailUser?: string;
+  senderFilter?: string;
+  otpTimeoutMs: number;
+  otpPollMs: number;
+}
+
+interface GmailMessagePart {
+  mimeType?: string;
+  body?: { data?: string };
+  parts?: GmailMessagePart[];
+  headers?: Array<{ name?: string; value?: string }>;
+}
+
+function decodeBase64Url(value: string): string {
+  const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
+  return Buffer.from(padded, "base64").toString("utf8");
+}
+
+function flattenGmailPayload(part?: GmailMessagePart): string {
+  if (!part) return "";
+  const own = part.body?.data ? decodeBase64Url(part.body.data) : "";
+  const nested = (part.parts ?? []).map(flattenGmailPayload).join("\n");
+  return `${own}\n${nested}`.trim();
+}
+
+function extractOtpCode(emailBody: string): string | null {
+  const text = emailBody.toUpperCase();
+  const specificPatterns = [
+    /(?:CODE|OTP|VERIFICATION CODE|SECURITY CODE)[^A-Z0-9]{0,20}([A-Z0-9]{6})/i,
+    /USE[^A-Z0-9]{0,20}([A-Z0-9]{6})[^A-Z0-9]{0,20}(?:TO|FOR)\s+(?:SIGN|VERIFY)/i,
+    /THIS IS YOUR UNIQUE CODE[^A-Z0-9]{0,30}([A-Z0-9]{6})/i,
+  ];
+  for (const re of specificPatterns) {
+    const m = text.match(re);
+    if (m?.[1]) return m[1];
+  }
+  // Last fallback: exactly 6 chars in a standalone line.
+  const lineMatch = text.match(/^\s*([A-Z0-9]{6})\s*$/m);
+  if (lineMatch?.[1]) return lineMatch[1];
+  return null;
+}
+
+function extractOtpCodeFromSubject(subject: string): string | null {
+  const s = subject.toUpperCase();
+  const patterns = [
+    /BOOKING\.COM\s*[-:]\s*([A-Z0-9]{6})\s+IS YOUR VERIFICATION CODE/i,
+    /\b([A-Z0-9]{6})\b.*\bVERIFICATION CODE\b/i,
+    /\bCODE\b[^A-Z0-9]{0,20}([A-Z0-9]{6})/i,
+  ];
+  for (const re of patterns) {
+    const m = s.match(re);
+    if (m?.[1]) return m[1];
+  }
+  return null;
+}
+
+async function getGmailAccessToken(cfg: BookingEmailOtpConfig): Promise<string> {
+  const res = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: cfg.gmailClientId,
+      client_secret: cfg.gmailClientSecret,
+      refresh_token: cfg.gmailRefreshToken,
+      grant_type: "refresh_token",
+    }),
+  });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new Error(`Gmail token exchange failed (${res.status}): ${body}`);
+  }
+  const json = (await res.json()) as { access_token?: string };
+  if (!json.access_token) {
+    throw new Error("Gmail token response missing access_token");
+  }
+  return json.access_token;
+}
+
+async function pollBookingOtpFromGmail(
+  cfg: BookingEmailOtpConfig,
+  requestedAtMs: number,
+): Promise<string> {
+  const startedAt = Date.now();
+  const accessToken = await getGmailAccessToken(cfg);
+  const user = cfg.gmailUser?.trim() || "me";
+  const sender = cfg.senderFilter?.trim() || "booking.com";
+  while (Date.now() - startedAt < cfg.otpTimeoutMs) {
+    const afterSec = Math.max(0, Math.floor((requestedAtMs - 60_000) / 1000));
+    const q = `from:${sender} after:${afterSec}`;
+    const listRes = await fetch(
+      `https://gmail.googleapis.com/gmail/v1/users/${encodeURIComponent(user)}/messages?maxResults=8&q=${encodeURIComponent(q)}`,
+      { headers: { Authorization: `Bearer ${accessToken}` } },
+    );
+    if (!listRes.ok) {
+      const body = await listRes.text();
+      throw new Error(`Gmail messages list failed (${listRes.status}): ${body}`);
+    }
+    const listJson = (await listRes.json()) as { messages?: Array<{ id: string }> };
+    let newestMatch: { code: string; internalDate: number } | null = null;
+    for (const msg of listJson.messages ?? []) {
+      const msgRes = await fetch(
+        `https://gmail.googleapis.com/gmail/v1/users/${encodeURIComponent(user)}/messages/${encodeURIComponent(msg.id)}?format=full`,
+        { headers: { Authorization: `Bearer ${accessToken}` } },
+      );
+      if (!msgRes.ok) continue;
+      const msgJson = (await msgRes.json()) as {
+        payload?: GmailMessagePart;
+        snippet?: string;
+        internalDate?: string;
+      };
+      const internalDate = Number.parseInt(msgJson.internalDate ?? "0", 10);
+      // Ignore stale OTP messages from earlier login attempts.
+      if (!Number.isNaN(internalDate) && internalDate < requestedAtMs - 30_000) {
+        continue;
+      }
+      const subject =
+        msgJson.payload?.headers
+          ?.find((h) => h.name?.toLowerCase() === "subject")
+          ?.value?.toLowerCase() ?? "";
+      if (!/code|otp|verify|verification|booking/i.test(subject)) {
+        continue;
+      }
+      const subjectOtp = extractOtpCodeFromSubject(subject);
+      if (subjectOtp) {
+        if (!newestMatch || internalDate > newestMatch.internalDate) {
+          newestMatch = { code: subjectOtp, internalDate };
+        }
+        continue;
+      }
+      const bodyText =
+        `${msgJson.snippet ?? ""}\n${flattenGmailPayload(msgJson.payload)}`.trim();
+      if (!/booking|verification|verify|sign in|securely sign in/i.test(bodyText)) {
+        continue;
+      }
+      const otp = extractOtpCode(bodyText);
+      if (otp && (!newestMatch || internalDate > newestMatch.internalDate)) {
+        newestMatch = { code: otp, internalDate };
+      }
+    }
+    if (newestMatch) return newestMatch.code;
+    await new Promise((r) => setTimeout(r, cfg.otpPollMs));
+  }
+  throw new Error("Timed out waiting for Booking OTP email");
+}
+
+async function hasBookingAuthCookies(page: Page): Promise<boolean> {
+  const cookies = await page.context().cookies("https://www.booking.com");
+  const valid = cookies.filter(
+    (c) =>
+      /^bkng_sso_(auth|session|ses)/i.test(c.name) &&
+      (!c.expires || c.expires > Date.now() / 1000),
+  );
+  const names = new Set(valid.map((c) => c.name.toLowerCase()));
+  // One cookie alone can be a transient challenge token; require a stronger set.
+  return (
+    names.has("bkng_sso_auth") &&
+    (names.has("bkng_sso_session") || names.has("bkng_sso_ses"))
+  );
+}
+
+async function canOpenAccountDashboard(page: Page): Promise<boolean> {
+  const probe = await page.context().newPage();
+  try {
+    await probe.goto("https://account.booking.com/mydashboard.html", {
+      waitUntil: "domcontentloaded",
+      timeout: 30_000,
+    });
+    await probe.waitForTimeout(1200);
+    const url = probe.url();
+    if (/sign-in|otp|verify|challenge/i.test(url)) return false;
+    const signedInUi = await probe
+      .locator(
+        '[data-testid="header-user-menu-button"], a[href*="logout"], a[href*="mydashboard"], a:has-text("Genius")',
+      )
+      .first()
+      .isVisible()
+      .catch(() => false);
+    const signInUi = await probe
+      .locator('a:has-text("Sign in"), a[href*="sign-in"]')
+      .first()
+      .isVisible()
+      .catch(() => false);
+    return signedInUi && !signInUi;
+  } finally {
+    await probe.close().catch(() => {});
+  }
+}
+
+async function isLoggedInOnBooking(page: Page): Promise<boolean> {
+  const accountSignals = [
+    '[data-testid="header-user-menu-button"]',
+    'a[href*="mydashboard"]',
+    'a[href*="myaccount"]',
+    'a:has-text("Genius Level")',
+    'a:has-text("Your account")',
+  ];
+  let hasHeaderSignal = false;
+  for (const sel of accountSignals) {
+    if (await page.locator(sel).first().isVisible().catch(() => false)) {
+      hasHeaderSignal = true;
+      break;
+    }
+  }
+  const signInVisible = await page
+    .locator('a:has-text("Sign in"), a[data-testid="header-sign-in-button"]')
+    .first()
+    .isVisible()
+    .catch(() => false);
+  const authCookies = await hasBookingAuthCookies(page);
+  return hasHeaderSignal && authCookies && !signInVisible;
+}
+
+export async function loginBookingWithEmailOtp(
+  page: Page,
+  cfg: BookingEmailOtpConfig,
+): Promise<void> {
+  log.info("ensuring Booking login session");
+  const alreadyLogged = await isLoggedInOnBooking(page);
+  if (alreadyLogged) {
+    log.info("existing logged-in Booking session detected");
+    return;
+  }
+
+  const signIn = page
+    .locator(
+      'a[href*="account.booking.com/sign-in"], a[data-testid="header-sign-in-button"], a[href*="sign-in"]',
+    )
+    .first();
+  await signIn.click({ timeout: 20_000 });
+
+  await page.waitForLoadState("domcontentloaded");
+  const emailInput = page
+    .locator('input[type="email"], input[name="username"], input[name="email"]')
+    .first();
+  await emailInput.waitFor({ state: "visible", timeout: 25_000 });
+  await emailInput.fill(cfg.email);
+  const continueBtn = page
+    .locator('button[type="submit"], button:has-text("Continue"), button:has-text("Continue with email")')
+    .first();
+  await continueBtn.click({ timeout: 15_000 });
+
+  const otpRequestedAt = Date.now();
+  const otp = await pollBookingOtpFromGmail(cfg, otpRequestedAt);
+  log.info("received OTP from Gmail, filling challenge");
+
+  const otpFields = page.locator(
+    'input[inputmode="numeric"], input[autocomplete="one-time-code"], input[name*="otp"], input[name*="code"]',
+  );
+  const otpCount = await otpFields.count();
+  if (otpCount >= 6) {
+    for (let i = 0; i < Math.min(otp.length, otpCount); i++) {
+      await otpFields.nth(i).fill(otp[i] ?? "");
+    }
+  } else {
+    await otpFields.first().fill(otp);
+  }
+
+  await page
+    .locator('button[type="submit"], button:has-text("Verify"), button:has-text("Continue")')
+    .first()
+    .click({ timeout: 12_000 })
+    .catch(() => {});
+
+  await page.waitForLoadState("domcontentloaded");
+  await page.waitForTimeout(1800);
+
+  // Booking occasionally shows an intermediate confirm step after OTP.
+  const continueCandidates = [
+    'button:has-text("Continue")',
+    'button:has-text("Continue to Booking.com")',
+    'a:has-text("Continue")',
+    'button:has-text("Done")',
+  ];
+  for (const sel of continueCandidates) {
+    const btn = page.locator(sel).first();
+    if (await btn.isVisible().catch(() => false)) {
+      await btn.click({ timeout: 3000 }).catch(() => {});
+      await page.waitForTimeout(800);
+      break;
+    }
+  }
+
+  // Verify auth on booking.com itself (not only on account subdomain).
+  // During OTP handoff Booking may already be redirecting; goto can be aborted.
+  try {
+    await page.goto("https://www.booking.com", {
+      waitUntil: "domcontentloaded",
+      timeout: 30_000,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!/ERR_ABORTED/i.test(msg)) throw err;
+    log.debug({ err: msg }, "booking home navigation aborted by redirect; continuing");
+  }
+  try {
+    await page.waitForURL(/booking\.com/i, { timeout: 20_000 });
+  } catch {
+    // keep current page and rely on downstream auth checks
+  }
+  await page.waitForTimeout(1200);
+
+  const loggedIn = await isLoggedInOnBooking(page);
+  const dashboardOk = await canOpenAccountDashboard(page);
+  const signInVisible = await page
+    .locator('a:has-text("Sign in"), a[data-testid="header-sign-in-button"]')
+    .first()
+    .isVisible()
+    .catch(() => false);
+  const authCookies = await hasBookingAuthCookies(page);
+
+  // Be permissive when auth cookies exist: Booking header can lag or vary by locale/AB test.
+  if (!loggedIn && !authCookies) {
+    throw new Error(
+      `OTP submitted but Booking session still appears signed out (signInVisible=${String(signInVisible)}, authCookies=${String(authCookies)}, dashboardOk=${String(dashboardOk)})`,
+    );
+  }
+  if (!dashboardOk || signInVisible) {
+    log.debug(
+      {
+        signInVisible,
+        authCookies,
+        dashboardOk,
+      },
+      "post-OTP checks partially inconsistent; proceeding with authenticated cookies",
+    );
+  }
+  log.info("Booking session is authenticated");
+}
+
 /**
  * Dismiss cookie banners, sign-in prompts, and other layers that intercept
  * pointer events on the main search form (common on booking.com).
@@ -125,22 +460,46 @@ async function selectDates(
   }
   await page.waitForTimeout(500);
 
-  await clickCalendarDate(page, checkIn);
+  const checkInOk = await clickCalendarDate(page, checkIn);
   await page.waitForTimeout(300);
-  await clickCalendarDate(page, checkOut);
+  const checkOutOk = await clickCalendarDate(page, checkOut);
   await page.waitForTimeout(300);
+
+  if (!checkInOk || !checkOutOk) {
+    log.debug(
+      { checkIn, checkOut, checkInOk, checkOutOk },
+      "calendar date cell not found; booking may keep previously selected dates",
+    );
+  }
 }
 
-async function clickCalendarDate(page: Page, date: string): Promise<void> {
-  const selector = SELECTORS.calendarDay(date);
-  const cell = page.locator(selector).first();
+async function clickCalendarDate(page: Page, date: string): Promise<boolean> {
+  const selector = `${SELECTORS.calendarDay(date)}, td[data-date="${date}"], button[data-date="${date}"]`;
+  let cell = page.locator(selector).first();
 
   for (let scrollAttempt = 0; scrollAttempt < 6; scrollAttempt++) {
     try {
       await cell.waitFor({ state: "visible", timeout: 2000 });
       await cell.click();
-      return;
+      return true;
     } catch {
+      // Some variants render the date as a non-clickable span under a clickable td/button.
+      const clickedViaDom = await page
+        .evaluate((d: string) => {
+          const direct =
+            document.querySelector(`button[data-date="${d}"]`) ||
+            document.querySelector(`td[data-date="${d}"]`) ||
+            document.querySelector(`span[data-date="${d}"]`);
+          if (!direct) return false;
+          const clickable =
+            (direct.closest("button, td, [role='button']") as HTMLElement | null) ||
+            (direct as HTMLElement);
+          clickable.click();
+          return true;
+        }, date)
+        .catch(() => false);
+      if (clickedViaDom) return true;
+
       log.debug({ date, scrollAttempt }, "calendar date not visible – advancing month");
       const nextBtn = page.locator(
         'button[aria-label="Next month"], button[data-testid="calendar-next"]',
@@ -151,10 +510,11 @@ async function clickCalendarDate(page: Page, date: string): Promise<void> {
         break;
       }
       await page.waitForTimeout(400);
+      cell = page.locator(selector).first();
     }
   }
 
-  log.warn({ date }, "could not find calendar date – falling back to keyboard");
+  return false;
 }
 
 /**
@@ -692,14 +1052,18 @@ async function setOccupancy(
     }
   }
 
-  if (children > 0) {
-    const viaRange = await setChildrenCountViaRange(page, children);
-    if (!viaRange) {
-      const currentChildren = await getCurrentChildrenCount(page);
-      const clicksNeeded = Math.max(0, children - currentChildren);
-      if (clicksNeeded > 0) {
-        await clickChildrenIncreaseTimes(page, root, clicksNeeded);
-      }
+  const childrenViaRange = await setChildrenCountViaRange(page, children);
+  if (!childrenViaRange) {
+    const currentChildren = await getCurrentChildrenCount(page);
+    if (children > currentChildren) {
+      const clicksNeeded = children - currentChildren;
+      await clickChildrenIncreaseTimes(page, root, clicksNeeded);
+    } else if (children < currentChildren) {
+      // Range path should normally handle decrements. If it doesn't, fail fast
+      // instead of silently keeping stale child count from the account profile.
+      throw new Error(
+        `Could not reduce children count from ${currentChildren} to ${children}`,
+      );
     }
   }
 

@@ -10,6 +10,8 @@ import {
   scrollToLoadAll,
   clickSeeAvailabilityForHotel,
   preparePageForHtmlCapture,
+  loginBookingWithEmailOtp,
+  type BookingEmailOtpConfig,
 } from "./actions";
 import { childLogger } from "../utils/logger";
 import { withRetry } from "../utils/retry";
@@ -31,11 +33,34 @@ function mustInt(name: string): number {
   return n;
 }
 
+function mustBool(name: string): boolean {
+  const v = mustStr(name).toLowerCase();
+  if (v === "1" || v === "true" || v === "yes") return true;
+  if (v === "0" || v === "false" || v === "no") return false;
+  throw new Error(
+    `${name} must be true/false, 1/0, or yes/no (got ${process.env[name]})`,
+  );
+}
+
 const maxRetries = mustInt("MAX_RETRIES");
 const jobTimeoutMs = mustInt("JOB_TIMEOUT_MS");
 const stabilizationMs = mustInt("STABILIZATION_MS");
 const targetUrl = mustStr("TARGET_URL");
 const screenshotDir = mustStr("SCREENSHOT_DIR");
+const bookingLoginEnabled = mustBool("BOOKING_LOGIN_ENABLED");
+
+const bookingLoginConfig: BookingEmailOtpConfig | null = bookingLoginEnabled
+  ? {
+      email: mustStr("BOOKING_LOGIN_EMAIL"),
+      gmailClientId: mustStr("GMAIL_CLIENT_ID"),
+      gmailClientSecret: mustStr("GMAIL_CLIENT_SECRET"),
+      gmailRefreshToken: mustStr("GMAIL_REFRESH_TOKEN"),
+      gmailUser: process.env.GMAIL_USER?.trim() || "me",
+      senderFilter: process.env.BOOKING_OTP_SENDER?.trim() || "booking.com",
+      otpTimeoutMs: mustInt("BOOKING_OTP_TIMEOUT_MS"),
+      otpPollMs: mustInt("BOOKING_OTP_POLL_MS"),
+    }
+  : null;
 
 export async function executeSearchJob(job: SearchJob): Promise<SearchResult> {
   const jobId = randomUUID();
@@ -72,6 +97,14 @@ async function runSingleAttempt(
     });
 
     await dismissBlockingOverlays(page);
+    if (bookingLoginEnabled && bookingLoginConfig) {
+      await loginBookingWithEmailOtp(page, bookingLoginConfig);
+      await page.goto(targetUrl, {
+        waitUntil: "domcontentloaded",
+        timeout: 30_000,
+      });
+      await dismissBlockingOverlays(page);
+    }
     await fillSearchForm(page, job);
     await clickSearch(page);
     await waitForResults(page, jobTimeoutMs);
