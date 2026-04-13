@@ -2,6 +2,13 @@ node_modules/
 dist/
 screenshots/
 .env
+.env.*
+!.env.example
 *.log
-# Local scrape dumps
+
+# Scraped HTML / local API dumps — travel sites embed third-party keys (Maps, Analytics, etc.)
+# Never commit these; GitHub secret scanning will flag embedded API keys.
 result*.html
+expedia*.html
+*-step*.html
+booking*.html
