@@ -72,6 +72,7 @@ Create a **`.env`** from `.env.example`. The process reads **`process.env`** (no
 | `STABILIZATION_MS` | Wait after results before capture |
 | `SCREENSHOT_DIR` | Directory for PNG files |
 | `TARGET_URL` | Travel site base URL |
+| `SCRAPER_PROVIDER` | `booking` (full flow) or `expedia` (step 2: search-results capture) |
 | `BOOKING_LOGIN_ENABLED` | Enable Booking sign-in before search (`true`/`false`) |
 | `BOOKING_LOGIN_EMAIL` | Booking account email used for OTP login |
 | `BOOKING_OTP_TIMEOUT_MS` | Max wait for OTP email |
@@ -81,6 +82,12 @@ Create a **`.env`** from `.env.example`. The process reads **`process.env`** (no
 | `GMAIL_CLIENT_SECRET` | Google OAuth client secret |
 | `GMAIL_REFRESH_TOKEN` | Refresh token for Gmail API access |
 | `GMAIL_USER` | Gmail API user (`me` for the authenticated account) |
+| `EXPEDIA_LOGIN_ENABLED` | When `SCRAPER_PROVIDER=expedia`, enable sign-in before search (`true`/`false`) |
+| `EXPEDIA_LOGIN_EMAIL` | Expedia account email for OTP login |
+| `EXPEDIA_OTP_TIMEOUT_MS` | Max wait for Expedia OTP email |
+| `EXPEDIA_OTP_POLL_MS` | Gmail poll interval for Expedia OTP |
+| `EXPEDIA_OTP_SENDER` | Gmail `from:` filter (default `expedia`) |
+| `EXPEDIA_SESSION_TOKEN` | Optional `EG_SESSIONTOKEN` value to skip OTP if session still valid |
 | `PROXY_SERVER` | Optional — set to enable proxy |
 | `PROXY_USERNAME` | Optional proxy auth |
 | `PROXY_PASSWORD` | Optional proxy auth |
@@ -95,6 +102,16 @@ When `BOOKING_LOGIN_ENABLED=true`, the worker runs:
 5. Return to `TARGET_URL` and execute the search flow
 
 The login step is skipped when `BOOKING_LOGIN_ENABLED=false`.
+
+### Expedia (search, hotel detail, optional login)
+
+Set `SCRAPER_PROVIDER=expedia` and `TARGET_URL=https://euro.expedia.net/` (or your Expedia host).
+
+Flow: optional **Sign in** (email + OTP from Gmail, same OAuth as Booking) → direct hotel search URL (occupancy + `rm1` manifests) → open matching hotel (new tab) → sync occupancy on detail URL → scroll → static HTML + full-page screenshot.
+
+Session check: after OTP, the browser should have the **`EG_SESSIONTOKEN`** cookie on `.expedia.net`. You can optionally set `EXPEDIA_SESSION_TOKEN` to inject that cookie and skip OTP when Expedia still accepts the token.
+
+When `EXPEDIA_LOGIN_ENABLED=false`, the search runs without signing in (public rates).
 
 ## Docker
 
@@ -121,6 +138,7 @@ src/
 │   └── job.ts            # Zod schemas + TS types
 └── utils/
     ├── logger.ts         # Pino structured logger
+    ├── gmailOtp.ts       # Gmail OAuth + payload helpers for OTP polling
     └── retry.ts          # Generic async retry w/ backoff
 ```
 

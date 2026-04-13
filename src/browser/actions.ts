@@ -2,39 +2,16 @@ import type { BrowserContext, Locator, Page } from "playwright";
 import { SELECTORS } from "../config/selectors";
 import { childLogger } from "../utils/logger";
 import { aggregateOccupancies, type SearchJob } from "../types/job";
+import {
+  type GmailMessagePart,
+  type GmailOtpConfig,
+  flattenGmailPayload,
+  getGmailAccessToken,
+} from "../utils/gmailOtp";
 
 const log = childLogger({ component: "actions" });
 
-export interface BookingEmailOtpConfig {
-  email: string;
-  gmailClientId: string;
-  gmailClientSecret: string;
-  gmailRefreshToken: string;
-  gmailUser?: string;
-  senderFilter?: string;
-  otpTimeoutMs: number;
-  otpPollMs: number;
-}
-
-interface GmailMessagePart {
-  mimeType?: string;
-  body?: { data?: string };
-  parts?: GmailMessagePart[];
-  headers?: Array<{ name?: string; value?: string }>;
-}
-
-function decodeBase64Url(value: string): string {
-  const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
-  const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
-  return Buffer.from(padded, "base64").toString("utf8");
-}
-
-function flattenGmailPayload(part?: GmailMessagePart): string {
-  if (!part) return "";
-  const own = part.body?.data ? decodeBase64Url(part.body.data) : "";
-  const nested = (part.parts ?? []).map(flattenGmailPayload).join("\n");
-  return `${own}\n${nested}`.trim();
-}
+export type BookingEmailOtpConfig = GmailOtpConfig;
 
 function extractOtpCode(emailBody: string): string | null {
   const text = emailBody.toUpperCase();
@@ -65,28 +42,6 @@ function extractOtpCodeFromSubject(subject: string): string | null {
     if (m?.[1]) return m[1];
   }
   return null;
-}
-
-async function getGmailAccessToken(cfg: BookingEmailOtpConfig): Promise<string> {
-  const res = await fetch("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      client_id: cfg.gmailClientId,
-      client_secret: cfg.gmailClientSecret,
-      refresh_token: cfg.gmailRefreshToken,
-      grant_type: "refresh_token",
-    }),
-  });
-  if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`Gmail token exchange failed (${res.status}): ${body}`);
-  }
-  const json = (await res.json()) as { access_token?: string };
-  if (!json.access_token) {
-    throw new Error("Gmail token response missing access_token");
-  }
-  return json.access_token;
 }
 
 async function pollBookingOtpFromGmail(
