@@ -26,7 +26,12 @@ import {
 } from "./expedia";
 import { childLogger } from "../utils/logger";
 import { withRetry } from "../utils/retry";
-import type { SearchJob, SearchResult, JobMeta } from "../types/job";
+import type {
+  SearchJob,
+  SearchResult,
+  SearchResultSingle,
+  JobMeta,
+} from "../types/job";
 
 function mustStr(name: string): string {
   const raw = process.env[name];
@@ -58,9 +63,21 @@ const jobTimeoutMs = mustInt("JOB_TIMEOUT_MS");
 const stabilizationMs = mustInt("STABILIZATION_MS");
 const targetUrl = mustStr("TARGET_URL");
 const screenshotDir = mustStr("SCREENSHOT_DIR");
+/** When set, HTML files are written here (relative to process cwd, e.g. `html-captures`). Otherwise same as `SCREENSHOT_DIR`. */
+const htmlCaptureDir =
+  process.env.HTML_CAPTURE_DIR?.trim() || screenshotDir;
 const scraperProvider = (process.env.SCRAPER_PROVIDER ?? "booking")
   .trim()
   .toLowerCase();
+
+/** Expedia base: `TARGET_URL` when `expedia` only; `EXPEDIA_TARGET_URL` when `both` (validated at scrape time). */
+function getExpediaTargetUrl(): string {
+  if (scraperProvider === "both") {
+    return mustStr("EXPEDIA_TARGET_URL");
+  }
+  return targetUrl;
+}
+
 const bookingLoginEnabled = mustBool("BOOKING_LOGIN_ENABLED");
 
 const bookingLoginConfig: BookingEmailOtpConfig | null = bookingLoginEnabled
@@ -77,14 +94,15 @@ const bookingLoginConfig: BookingEmailOtpConfig | null = bookingLoginEnabled
   : null;
 
 const expediaLoginEnabled =
-  scraperProvider === "expedia" &&
+  (scraperProvider === "expedia" || scraperProvider === "both") &&
   (() => {
     const v = process.env.EXPEDIA_LOGIN_ENABLED?.trim().toLowerCase();
     return v === "true" || v === "1" || v === "yes";
   })();
 
 const expediaLoginConfig: ExpediaEmailOtpConfig | null =
-  scraperProvider === "expedia" && expediaLoginEnabled
+  (scraperProvider === "expedia" || scraperProvider === "both") &&
+  expediaLoginEnabled
     ? {
         email: mustStr("EXPEDIA_LOGIN_EMAIL"),
         gmailClientId: mustStr("GMAIL_CLIENT_ID"),
@@ -98,16 +116,128 @@ const expediaLoginConfig: ExpediaEmailOtpConfig | null =
       }
     : null;
 
-export async function executeSearchJob(job: SearchJob): Promise<SearchResult> {
-  const jobId = randomUUID();
-  const log = childLogger({ component: "scraper", jobId });
+function artifactBaseName(meta: JobMeta, tag?: "booking" | "expedia"): string {
+  const suffix = tag ? `-${tag}` : "";
+  return `${meta.jobId}-${meta.attempt}${suffix}`;
+}
 
-  log.info({ job }, "starting search job");
+async function runBookingScrape(
+  job: SearchJob,
+  meta: JobMeta,
+  bookingBaseUrl: string,
+  tag?: "booking" | "expedia",
+): Promise<SearchResultSingle> {
+  const log = childLogger({
+    component: "scraper",
+    jobId: meta.jobId,
+    attempt: meta.attempt,
+  });
+  const context = await createContext();
+  let page = await context.newPage();
+  let html = "";
+  try {
+    page.setDefaultTimeout(jobTimeoutMs);
+    log.info({ url: bookingBaseUrl }, "navigating to Booking");
+    await page.goto(bookingBaseUrl, {
+      waitUntil: "domcontentloaded",
+      timeout: 30_000,
+    });
 
-  return withRetry(
-    (attempt) => runSingleAttempt(job, { jobId, attempt, startedAt: Date.now() }),
-    { maxRetries, label: `search:${job.hotelName}` },
-  );
+    await dismissBlockingOverlays(page);
+    if (bookingLoginEnabled && bookingLoginConfig) {
+      await loginBookingWithEmailOtp(page, bookingLoginConfig);
+      await page.goto(bookingBaseUrl, {
+        waitUntil: "domcontentloaded",
+        timeout: 30_000,
+      });
+      await dismissBlockingOverlays(page);
+    }
+    await fillSearchForm(page, job);
+    await clickSearch(page);
+    await waitForResults(page, jobTimeoutMs);
+    await scrollToLoadAll(page);
+
+    log.info({ hotelName: job.hotelName }, "opening hotel detail from results");
+    page = await clickSeeAvailabilityForHotel(page, job.hotelName);
+
+    await scrollToLoadAll(page);
+
+    log.info({ stabilizationMs }, "waiting for stabilization");
+    await page.waitForTimeout(stabilizationMs);
+
+    await preparePageForHtmlCapture(page);
+    html = await page.content();
+
+    await fs.mkdir(screenshotDir, { recursive: true });
+    await fs.mkdir(htmlCaptureDir, { recursive: true });
+    const base = artifactBaseName(meta, tag);
+    const screenshotPath = path.join(screenshotDir, `${base}.png`);
+    const htmlPath = path.join(htmlCaptureDir, `${base}.html`);
+    await fs.writeFile(htmlPath, html, "utf8");
+    await page.screenshot({ path: screenshotPath, fullPage: true });
+    log.info({ screenshotPath, htmlPath }, "booking screenshot and HTML saved");
+
+    return { html, screenshotPath, htmlPath };
+  } finally {
+    await page.close().catch(() => {});
+    await context.close().catch(() => {});
+  }
+}
+
+async function runExpediaScrape(
+  job: SearchJob,
+  meta: JobMeta,
+  expediaBaseUrl: string,
+  tag?: "booking" | "expedia",
+): Promise<SearchResultSingle> {
+  const log = childLogger({
+    component: "scraper",
+    jobId: meta.jobId,
+    attempt: meta.attempt,
+  });
+  const context = await createContext();
+  let page = await context.newPage();
+  let html = "";
+  try {
+    page.setDefaultTimeout(jobTimeoutMs);
+    log.info({ url: expediaBaseUrl }, "navigating to Expedia");
+    await page.goto(expediaBaseUrl, {
+      waitUntil: "domcontentloaded",
+      timeout: 30_000,
+    });
+
+    if (expediaLoginEnabled && expediaLoginConfig) {
+      await loginExpediaWithEmailOtp(page, expediaLoginConfig, expediaBaseUrl);
+    }
+    await runExpediaSearchResultsStep(page, job, expediaBaseUrl, jobTimeoutMs);
+    page = await openExpediaHotelDetailFromResults(
+      page,
+      job.hotelName,
+      jobTimeoutMs,
+    );
+    await syncExpediaHotelDetailOccupancy(page, job);
+    await scrollExpediaPageForCapture(page);
+    await waitForExpediaPageStable(page);
+    await prepareExpediaPageForCapture(page);
+    html = await getExpediaStaticHtml(page);
+
+    log.info({ stabilizationMs }, "waiting for stabilization");
+    await page.waitForTimeout(stabilizationMs);
+
+    await fs.mkdir(screenshotDir, { recursive: true });
+    await fs.mkdir(htmlCaptureDir, { recursive: true });
+    const base = artifactBaseName(meta, tag);
+    const screenshotPath = path.join(screenshotDir, `${base}.png`);
+    const htmlPath = path.join(htmlCaptureDir, `${base}.html`);
+    await fs.writeFile(htmlPath, html, "utf8");
+    await page.screenshot({ path: screenshotPath, fullPage: true });
+    log.info({ screenshotPath, htmlPath }, "expedia screenshot and HTML saved");
+
+    return { html, screenshotPath, htmlPath };
+  } finally {
+    await page.close().catch(() => {});
+    await context.close().catch(() => {});
+  }
 }
 
 async function runSingleAttempt(
@@ -120,76 +250,58 @@ async function runSingleAttempt(
     attempt: meta.attempt,
   });
 
-  const context = await createContext();
-  let page = await context.newPage();
-  let html = "";
-
-  try {
-    page.setDefaultTimeout(jobTimeoutMs);
-
-    log.info({ url: targetUrl }, "navigating to target site");
-    await page.goto(targetUrl, {
-      waitUntil: "domcontentloaded",
-      timeout: 30_000,
-    });
-
-    if (scraperProvider === "expedia") {
-      if (expediaLoginEnabled && expediaLoginConfig) {
-        await loginExpediaWithEmailOtp(page, expediaLoginConfig, targetUrl);
-      }
-      await runExpediaSearchResultsStep(page, job, targetUrl, jobTimeoutMs);
-      page = await openExpediaHotelDetailFromResults(
-        page,
-        job.hotelName,
-        jobTimeoutMs,
+  if (scraperProvider === "both") {
+    const otpWouldRace =
+      bookingLoginEnabled || expediaLoginEnabled;
+    if (otpWouldRace) {
+      log.info(
+        "running Booking then Expedia sequentially (both poll Gmail for OTP; parallel runs race the inbox)",
       );
-      await syncExpediaHotelDetailOccupancy(page, job);
-      await scrollExpediaPageForCapture(page);
-      await waitForExpediaPageStable(page);
-      await prepareExpediaPageForCapture(page);
-      html = await getExpediaStaticHtml(page);
-    } else {
-      await dismissBlockingOverlays(page);
-      if (bookingLoginEnabled && bookingLoginConfig) {
-        await loginBookingWithEmailOtp(page, bookingLoginConfig);
-        await page.goto(targetUrl, {
-          waitUntil: "domcontentloaded",
-          timeout: 30_000,
-        });
-        await dismissBlockingOverlays(page);
-      }
-      await fillSearchForm(page, job);
-      await clickSearch(page);
-      await waitForResults(page, jobTimeoutMs);
-      await scrollToLoadAll(page);
-
-      log.info({ hotelName: job.hotelName }, "opening hotel detail from results");
-      page = await clickSeeAvailabilityForHotel(page, job.hotelName);
-
-      await scrollToLoadAll(page);
+      const booking = await runBookingScrape(job, meta, targetUrl, "booking");
+      const expedia = await runExpediaScrape(
+        job,
+        meta,
+        getExpediaTargetUrl(),
+        "expedia",
+      );
+      const elapsed = Date.now() - meta.startedAt;
+      log.info(
+        { elapsedMs: elapsed },
+        "search job completed (both providers, sequential login)",
+      );
+      return { booking, expedia };
     }
+    log.info("running Booking + Expedia in parallel");
+    const [booking, expedia] = await Promise.all([
+      runBookingScrape(job, meta, targetUrl, "booking"),
+      runExpediaScrape(job, meta, getExpediaTargetUrl(), "expedia"),
+    ]);
+    const elapsed = Date.now() - meta.startedAt;
+    log.info({ elapsedMs: elapsed }, "search job completed (both providers)");
+    return { booking, expedia };
+  }
 
-    log.info({ stabilizationMs }, "waiting for stabilization");
-    await page.waitForTimeout(stabilizationMs);
-
-    if (scraperProvider !== "expedia") {
-      await preparePageForHtmlCapture(page);
-      html = await page.content();
-    }
-
-    await fs.mkdir(screenshotDir, { recursive: true });
-    const screenshotFile = `${meta.jobId}-${meta.attempt}.png`;
-    const screenshotPath = path.join(screenshotDir, screenshotFile);
-
-    await page.screenshot({ path: screenshotPath, fullPage: true });
-    log.info({ screenshotPath }, "screenshot saved");
-
+  if (scraperProvider === "expedia") {
+    const r = await runExpediaScrape(job, meta, getExpediaTargetUrl());
     const elapsed = Date.now() - meta.startedAt;
     log.info({ elapsedMs: elapsed }, "search job completed");
-
-    return { html, screenshotPath };
-  } finally {
-    await page.close().catch(() => {});
-    await context.close().catch(() => {});
+    return r;
   }
+
+  const r = await runBookingScrape(job, meta, targetUrl);
+  const elapsed = Date.now() - meta.startedAt;
+  log.info({ elapsedMs: elapsed }, "search job completed");
+  return r;
+}
+
+export async function executeSearchJob(job: SearchJob): Promise<SearchResult> {
+  const jobId = randomUUID();
+  const log = childLogger({ component: "scraper", jobId });
+
+  log.info({ job }, "starting search job");
+
+  return withRetry(
+    (attempt) => runSingleAttempt(job, { jobId, attempt, startedAt: Date.now() }),
+    { maxRetries, label: `search:${job.hotelName}` },
+  );
 }

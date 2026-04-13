@@ -1,6 +1,7 @@
 node_modules/
 dist/
 screenshots/
+html-captures/
 .env
 .env.*
 !.env.example

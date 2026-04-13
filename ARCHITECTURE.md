@@ -53,7 +53,7 @@ sequenceDiagram
   A-->>SC: Page (hotel tab)
   SC->>A: scroll, preparePageForHtmlCapture
   SC->>SC: page.content + screenshot
-  SC-->>R: { html, screenshotPath }
+  SC-->>R: full result; R strips to { screenshotPath, htmlPath } (nested when both)
   R-->>C: 200 JSON
 ```
 
@@ -83,8 +83,8 @@ Implemented in `aggregateOccupancies()` in `src/types/job.ts`.
 
 | Output | Where |
 |--------|--------|
-| HTML | Response JSON field `html` (full `page.content()` at capture time). |
-| PNG | Filesystem: `SCREENSHOT_DIR` (default `screenshots/`), path in `screenshotPath`. |
+| HTML | Files on disk at `htmlPath` (not inlined in JSON). |
+| PNG + HTML | PNGs: `SCREENSHOT_DIR`. HTML: optional `HTML_CAPTURE_DIR`, else same as screenshots. API JSON: `screenshotPath` and `htmlPath` only. |
 
 ## Build / run
 

@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { SearchJobSchema } from "../types/job";
+import { SearchJobSchema, toPathsOnlyResponse } from "../types/job";
 import { executeSearchJob } from "../browser/scraper";
 import { childLogger } from "../utils/logger";
 
@@ -22,7 +22,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
 
     try {
       const result = await executeSearchJob(job);
-      return reply.send(result);
+      return reply.send(toPathsOnlyResponse(result));
     } catch (err) {
       log.error({ err, job }, "search job failed after all retries");
       return reply.status(500).send({

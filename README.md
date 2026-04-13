@@ -40,14 +40,31 @@ npm start
 
 Use **`checkin` / `checkout`** or **`checkIn` / `checkOut`** (YYYY-MM-DD). **`occupancies`** is one object per **room**. Each room has **`adults`**, and **`children`**: an array of ages — `[5, 7]` is two children aged 5 and 7; `[]` means no children. Optional **`occupancy_index`** is for your own ordering (1-based). The worker **aggregates** rooms/adults/children for Booking’s search form (totals across rooms). After results load, it opens **See availability** for the matching hotel and saves the **hotel detail** HTML and screenshot.
 
-Response:
+The response **does not** include inline HTML (only paths — the page content is on disk). For a **single** provider (`booking` or `expedia`):
 
 ```json
 {
-  "html": "<full rendered HTML>",
-  "screenshotPath": "screenshots/<uuid>.png"
+  "screenshotPath": "screenshots/<uuid>-<attempt>.png",
+  "htmlPath": "screenshots/<uuid>-<attempt>.html"
 }
 ```
+
+Set **`HTML_CAPTURE_DIR`** (e.g. `html-captures`) to store `*.html` in a folder separate from PNGs; otherwise **`htmlPath`** is next to the screenshot under **`SCREENSHOT_DIR`**. When **`SCRAPER_PROVIDER=both`**:
+
+```json
+{
+  "booking": {
+    "screenshotPath": "screenshots/<uuid>-<attempt>-booking.png",
+    "htmlPath": "screenshots/<uuid>-<attempt>-booking.html"
+  },
+  "expedia": {
+    "screenshotPath": "screenshots/<uuid>-<attempt>-expedia.png",
+    "htmlPath": "screenshots/<uuid>-<attempt>-expedia.html"
+  }
+}
+```
+
+Open the files at **`htmlPath`** for the captured HTML.
 
 ### `GET /health`
 
@@ -70,9 +87,11 @@ Create a **`.env`** from `.env.example`. The process reads **`process.env`** (no
 | `JOB_TIMEOUT_MS` | Max time per search attempt (Playwright + Fastify request budget) |
 | `MAX_RETRIES` | Extra retry attempts after the first failure |
 | `STABILIZATION_MS` | Wait after results before capture |
-| `SCREENSHOT_DIR` | Directory for PNG files |
-| `TARGET_URL` | Travel site base URL |
-| `SCRAPER_PROVIDER` | `booking` (full flow) or `expedia` (step 2: search-results capture) |
+| `SCREENSHOT_DIR` | Directory for PNG captures (relative to cwd, usually project root) |
+| `HTML_CAPTURE_DIR` | Optional — directory for `*.html` files. If unset, HTML is stored next to PNGs under `SCREENSHOT_DIR`. Use e.g. `html-captures` to keep HTML in a dedicated project folder. |
+| `TARGET_URL` | Booking base when `SCRAPER_PROVIDER` is `booking` or `both`; Expedia base when `SCRAPER_PROVIDER` is `expedia` only |
+| `EXPEDIA_TARGET_URL` | Expedia base URL — **required** when `SCRAPER_PROVIDER=both`; ignored otherwise |
+| `SCRAPER_PROVIDER` | `booking`, `expedia`, or `both` (runs Booking + Expedia in parallel, two browser contexts) |
 | `BOOKING_LOGIN_ENABLED` | Enable Booking sign-in before search (`true`/`false`) |
 | `BOOKING_LOGIN_EMAIL` | Booking account email used for OTP login |
 | `BOOKING_OTP_TIMEOUT_MS` | Max wait for OTP email |
@@ -82,7 +101,7 @@ Create a **`.env`** from `.env.example`. The process reads **`process.env`** (no
 | `GMAIL_CLIENT_SECRET` | Google OAuth client secret |
 | `GMAIL_REFRESH_TOKEN` | Refresh token for Gmail API access |
 | `GMAIL_USER` | Gmail API user (`me` for the authenticated account) |
-| `EXPEDIA_LOGIN_ENABLED` | When `SCRAPER_PROVIDER=expedia`, enable sign-in before search (`true`/`false`) |
+| `EXPEDIA_LOGIN_ENABLED` | When `SCRAPER_PROVIDER=expedia` or `both`, enable Expedia sign-in before search (`true`/`false`) |
 | `EXPEDIA_LOGIN_EMAIL` | Expedia account email for OTP login |
 | `EXPEDIA_OTP_TIMEOUT_MS` | Max wait for Expedia OTP email |
 | `EXPEDIA_OTP_POLL_MS` | Gmail poll interval for Expedia OTP |
@@ -112,6 +131,10 @@ Flow: optional **Sign in** (email + OTP from Gmail, same OAuth as Booking) → d
 Session check: after OTP, the browser should have the **`EG_SESSIONTOKEN`** cookie on `.expedia.net`. You can optionally set `EXPEDIA_SESSION_TOKEN` to inject that cookie and skip OTP when Expedia still accepts the token.
 
 When `EXPEDIA_LOGIN_ENABLED=false`, the search runs without signing in (public rates).
+
+### Booking + Expedia together (`both`)
+
+Set `SCRAPER_PROVIDER=both`, `TARGET_URL` to your Booking base, and `EXPEDIA_TARGET_URL` to your Expedia base (for example `https://euro.expedia.net/`). When **neither** Booking nor Expedia login is enabled, both scrapes run **in parallel**. If **`BOOKING_LOGIN_ENABLED`** or **`EXPEDIA_LOGIN_ENABLED`** is true, runs are **sequential** (Booking first, then Expedia) so Gmail OTP polling does not race between the two browsers. Each side returns **`screenshotPath`** and **`htmlPath`**; artifacts use the `-booking` / `-expedia` suffix on the filename (see response examples above).
 
 ## Docker
 

@@ -61,9 +61,56 @@ export function aggregateOccupancies(job: SearchJob): {
   };
 }
 
-export interface SearchResult {
+export interface SearchResultSingle {
   html: string;
+  /** Full-page PNG path under `SCREENSHOT_DIR`. */
   screenshotPath: string;
+  /** Same capture as `html`, written under `HTML_CAPTURE_DIR` or `SCREENSHOT_DIR` (`*.html`). */
+  htmlPath: string;
+}
+
+/** When `SCRAPER_PROVIDER=both`, both runs complete in parallel (two browser contexts). */
+export interface SearchResultBoth {
+  booking: SearchResultSingle;
+  expedia: SearchResultSingle;
+}
+
+export type SearchResult = SearchResultSingle | SearchResultBoth;
+
+/** Public HTTP response shape: paths only (inline `html` is not returned). */
+export interface SearchResultPathsSingle {
+  screenshotPath: string;
+  htmlPath: string;
+}
+
+export interface SearchResultPathsBoth {
+  booking: SearchResultPathsSingle;
+  expedia: SearchResultPathsSingle;
+}
+
+export type SearchResultPathsOnly =
+  | SearchResultPathsSingle
+  | SearchResultPathsBoth;
+
+export function toPathsOnlyResponse(
+  result: SearchResult,
+): SearchResultPathsOnly {
+  if ("booking" in result && "expedia" in result) {
+    return {
+      booking: {
+        screenshotPath: result.booking.screenshotPath,
+        htmlPath: result.booking.htmlPath,
+      },
+      expedia: {
+        screenshotPath: result.expedia.screenshotPath,
+        htmlPath: result.expedia.htmlPath,
+      },
+    };
+  }
+  return {
+    screenshotPath: result.screenshotPath,
+    htmlPath: result.htmlPath,
+  };
 }
 
 export interface JobMeta {

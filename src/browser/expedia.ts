@@ -412,7 +412,11 @@ export async function loginExpediaWithEmailOtp(
   }
   await page.waitForTimeout(1200);
 
-  const uiOk = await isLoggedInOnExpedia(page);
+  let uiOk = await isLoggedInOnExpedia(page);
+  for (let i = 0; i < 20 && !uiOk; i++) {
+    await page.waitForTimeout(1000);
+    uiOk = await isLoggedInOnExpedia(page);
+  }
   if (!uiOk) {
     throw new Error(
       "Expedia OTP submitted but signed-in UI not detected (header Account / Sign in)",
